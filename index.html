@@ -71,13 +71,7 @@
   .maplibregl-ctrl-attrib { font-size: 10px; }
   .maplibregl-marker { cursor: pointer; }
 
-  /* stop details: foldable sections */
-  .sec-head { display: flex; align-items: center; gap: 8px; padding: 16px 16px 6px; cursor: pointer;
     user-select: none; -webkit-user-select: none; color: var(--header); font-size: 14px; font-weight: 600; }
-  .sec-head .count { color: var(--hint); font-weight: 500; }
-  .sec-head .chev { margin-left: auto; color: var(--hint); font-size: 13px; transition: transform .28s cubic-bezier(.2,.8,.2,1); }
-  .sec-head.closed .chev { transform: rotate(-90deg); }
-  .sec-body { overflow: hidden; }
   #sheet { flex: 1; overflow-y: auto; background: var(--section); padding-bottom: 20px; }
   .summary { padding: 12px 16px 4px; font-size: 14px; color: var(--hint); }
   .summary b { color: var(--text); }
@@ -94,9 +88,40 @@
   .item:last-child { border-bottom: 0; }
   .item .qty { font-weight: 600; white-space: nowrap; }
   .item .where { color: var(--hint); font-size: 13px; }
-  .tools { display: flex; gap: 8px; padding: 10px 10px 0; }
-  .tool { flex: 1; border: 0; border-radius: 10px; padding: 10px; background: var(--bg); color: var(--accent);
-    font: inherit; font-weight: 600; cursor: pointer; }
+  /* stop list: a tapped stop extends downward with its two buttons */
+  .stop { border-bottom: 1px solid var(--separator); }
+  .stop:last-child { border-bottom: 0; }
+  .stop .row { border-bottom: 0; }
+  .stop.open .row { background: var(--section); }
+  .acts { overflow: hidden; height: 0; }
+  .acts-in { display: flex; gap: 8px; padding: 2px 12px 12px; }
+  .act { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; border: 0;
+    border-radius: 12px; padding: 11px 8px; background: var(--section); color: var(--text); font: inherit;
+    font-weight: 600; font-size: 14px; white-space: nowrap; cursor: pointer;
+    transition: transform .15s cubic-bezier(.2,.8,.2,1), filter .15s; }
+  .act:active { transform: scale(.95); filter: brightness(.9); }
+  .act .badge { min-width: 22px; padding: 1px 7px; border-radius: 999px; background: var(--accent);
+    color: var(--accent-text); font-size: 12.5px; }
+  .act:disabled { opacity: .45; }
+  .stop.open .act { background: var(--bg); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+
+  /* the big sheet with what to unload / load */
+  #popup { position: fixed; inset: 0; z-index: 50; }
+  #popup-backdrop { position: absolute; inset: 0; background: rgba(0,0,0,.42); }
+  #popup-panel { position: absolute; left: 0; right: 0; bottom: 0; top: 44px; display: flex; flex-direction: column;
+    background: var(--section); border-radius: 16px 16px 0 0; box-shadow: 0 -8px 30px rgba(0,0,0,.25);
+    will-change: transform; }
+  #popup-drag { touch-action: none; cursor: grab; flex: none; }
+  #popup-grab { width: 38px; height: 5px; border-radius: 3px; background: var(--hint); opacity: .5; margin: 8px auto 2px; }
+  #popup-head { display: flex; align-items: center; gap: 10px; padding: 6px 12px 10px 16px; }
+  #popup-head .name { flex: 1; min-width: 0; }
+  #popup-title { font-weight: 700; font-size: 17px; }
+  #popup-sub { color: var(--hint); font-size: 13px; margin-top: 2px; }
+  #popup-close { flex: none; width: 32px; height: 32px; border: 0; border-radius: 50%; background: var(--bg);
+    color: var(--hint); font-size: 15px; cursor: pointer; }
+  #popup-body { flex: 1; overflow-y: auto; padding-bottom: 24px; -webkit-overflow-scrolling: touch; }
+  #popup-body .card { margin-top: 2px; }
+
   .pin { width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--accent-text);
     border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); display: grid; place-items: center;
     font: 600 13px/1 sans-serif; }
@@ -120,17 +145,20 @@
   <div id="map"></div>
   <div id="sheet">
     <div id="summary" class="summary"></div>
-    <div class="tools">
-      <button id="replay" class="tool">▶️ თავიდან</button>
-      <button id="back" class="tool" hidden>← ყველა გაჩერება</button>
-    </div>
-    <div id="stops-view">
-      <div class="title">გაჩერებები</div>
-      <div id="stops" class="card"></div>
-    </div>
-    <div id="stop-view" hidden>
-      <div id="stop-title" class="title"></div>
-      <div id="stop-body"></div>
+    <div class="title">გაჩერებები</div>
+    <div id="stops" class="card"></div>
+  </div>
+  <div id="popup" hidden>
+    <div id="popup-backdrop"></div>
+    <div id="popup-panel">
+      <div id="popup-drag">
+        <div id="popup-grab"></div>
+        <div id="popup-head">
+          <div class="name"><div id="popup-title"></div><div id="popup-sub"></div></div>
+          <button id="popup-close" aria-label="დახურვა">✕</button>
+        </div>
+      </div>
+      <div id="popup-body"></div>
     </div>
   </div>
 </div>
@@ -446,17 +474,31 @@ async function startMap(data) {
     + (moves.length < data.n ? ` · აქ ${moves.length} ყველაზე საჭირო, სრული სია Excel-ში` : ""));
   $("summary").append(extra);
 
-  // stop list
+  // stop list: tap a stop -> it extends with two buttons; each opens the big sheet
   const rows = [];
+  const acts = [];
   stops.forEach(([name, lat], i) => {
-    const down = moves.filter((m) => m[1] === i).length, up = moves.filter((m) => m[0] === i).length;
+    const down = moves.filter((m) => m[1] === i), up = moves.filter((m) => m[0] === i);
+    const box = el("div", "stop");
     const row = el("div", "row");
     const nameBox = el("div", "name", name);
     if (lat == null) nameBox.append(el("div", "nocoord", "📍 კოორდინატი არ არის"));
-    row.append(el("span", "num", i + 1), nameBox, el("span", "counts", `⬇️ ${down} · ⬆️ ${up}`));
-    row.addEventListener("click", () => showStop(i));
-    $("stops").append(row);
+    row.append(el("span", "num", i + 1), nameBox, el("span", "counts", `⬇️ ${down.length} · ⬆️ ${up.length}`));
+    row.addEventListener("click", () => toggleStop(i));
+    const wrap = el("div", "acts"), inner = el("div", "acts-in");
+    const button = (label, list, kind) => {
+      const b = el("button", "act");
+      b.append(el("span", null, label), el("span", "badge", list.length));
+      b.disabled = !list.length;
+      b.addEventListener("click", () => { impact("light"); openPopup(i, kind, list); });
+      return b;
+    };
+    inner.append(button("⬇️ ჩამოტვირთე", down, "down"), button("⬆️ ატვირთე", up, "up"));
+    wrap.append(inner);
+    box.append(row, wrap);
+    $("stops").append(box);
     rows.push(row);
+    acts.push({ box, wrap });
   });
 
   // map: MapLibre (vector) + OpenFreeMap "Liberty" style - free, no key, OpenStreetMap data
@@ -485,7 +527,11 @@ async function startMap(data) {
       const holder = el("div");                         // MapLibre moves the holder; .pin can scale
       const pin = el("div", "pin", i + 1);
       holder.append(pin);
-      holder.addEventListener("click", (e) => { e.stopPropagation(); showStop(i); });
+      holder.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (openStop !== i) toggleStop(i);
+        acts[i].box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
       new maplibregl.Marker({ element: holder }).setLngLat(ll(at)).addTo(map);
       pins[i] = pin;
     }
@@ -501,60 +547,107 @@ async function startMap(data) {
     pins.forEach((p, k) => { if (p) p.classList.toggle("on", k === i); });
   }
 
-  const folded = { down: false, up: false };            // kept while switching between stops
-  function toggle(key, head, wrap) {
-    const closing = !folded[key];
-    folded[key] = closing;
-    head.classList.toggle("closed", closing);
-    const full = wrap.scrollHeight;
-    const from = closing ? full : 0, to = closing ? 0 : full;
-    wrap.style.height = closing ? "0px" : "";
+  // ---- accordion: one stop open at a time ----
+  let openStop = -1;
+  function slide(wrap, open) {
+    const full = wrap.firstChild.offsetHeight;
+    const from = wrap.getBoundingClientRect().height, to = open ? full : 0;
+    wrap.style.height = `${to}px`;
     if (reduceMotion || !wrap.animate) return;
-    wrap.animate([{ height: `${from}px`, opacity: closing ? 1 : .3 }, { height: `${to}px`, opacity: closing ? .3 : 1 }],
-      { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" });
+    wrap.animate([{ height: `${from}px` }, { height: `${to}px` }],
+      { duration: SPRING_MOVE.ms, easing: SPRING_MOVE.easing });
+    wrap.firstChild.animate([{ opacity: open ? 0 : 1, transform: open ? "translateY(-6px)" : "none" },
+                             { opacity: open ? 1 : 0, transform: open ? "none" : "translateY(-6px)" }],
+      { duration: 220, easing: "ease-out", fill: "forwards" });
+  }
+  function toggleStop(i) {
+    haptic();
+    if (openStop >= 0) { acts[openStop].box.classList.remove("open"); slide(acts[openStop].wrap, false); }
+    if (openStop === i) { openStop = -1; setActive(-1); return; }
+    openStop = i;
+    acts[i].box.classList.add("open");
+    slide(acts[i].wrap, true);
+    setActive(i);
+    const [, lat, lon] = stops[i];
+    if (lat != null && map) map.easeTo({ center: [lon, lat], duration: 600 });
   }
 
-  function showStop(i) {
-    haptic();
-    setActive(i);
-    const [name, lat, lon] = stops[i];
-    if (lat != null && map) map.easeTo({ center: [lon, lat], duration: 600 });
-    $("stops-view").hidden = true; $("stop-view").hidden = false; $("back").hidden = false;
-    $("stop-title").textContent = `${i + 1}. ${name}`;
-    const body = $("stop-body");
+  // ---- the big sheet: slides up over the map; ✕, tap outside, swipe down or Telegram back closes it ----
+  const popup = $("popup"), panel = $("popup-panel"), backdrop = $("popup-backdrop");
+  let popupOpen = false;
+  function openPopup(i, kind, list) {
+    const [name] = stops[i];
+    $("popup-title").textContent = `${i + 1}. ${name}`;
+    $("popup-sub").textContent = (kind === "down" ? "⬇️ ჩამოტვირთე" : "⬆️ ატვირთე") + ` · ${list.length}`;
+    const body = $("popup-body");
     body.textContent = "";
-    const section = (key, title, list, arrow, other) => {
-      const head = el("div", "sec-head");
-      head.append(el("span", null, title), el("span", "count", `· ${list.length}`), el("span", "chev", "▾"));
-      const wrap = el("div", "sec-body");
-      if (folded[key]) { head.classList.add("closed"); wrap.style.height = "0px"; }
-      head.addEventListener("click", () => { haptic(); toggle(key, head, wrap); });
-      body.append(head, wrap);
-      const card = el("div", "card");
-      if (!list.length) card.append(el("div", "hint", "არაფერი"));
-      for (const m of list) {
-        const item = el("div", "item");
-        item.append(el("div", null, m[2]));
-        const line = el("div", "where");
-        line.append(el("span", "qty", m[3]), document.createTextNode(`  ${arrow} ${stops[m[other]][0]}`));
-        item.append(line);
-        card.append(item);
-      }
-      wrap.append(card);
-    };
-    section("down", "⬇️ ჩამოტვირთე", moves.filter((m) => m[1] === i), "←", 0);
-    section("up", "⬆️ აიღე", moves.filter((m) => m[0] === i), "→", 1);
-    $("sheet").scrollTop = 0;
+    const card = el("div", "card");
+    const arrow = kind === "down" ? "←" : "→", other = kind === "down" ? 0 : 1;
+    for (const m of list) {
+      const item = el("div", "item");
+      item.append(el("div", null, m[2]));
+      const line = el("div", "where");
+      line.append(el("span", "qty", m[3]), document.createTextNode(`  ${arrow} ${stops[m[other]][0]}`));
+      item.append(line);
+      card.append(item);
+    }
+    body.append(card);
+    body.scrollTop = 0;
+    popup.hidden = false;
+    popupOpen = true;
+    panel.style.transform = "";
+    if (!reduceMotion && panel.animate) {
+      panel.animate([{ transform: "translateY(100%)" }, { transform: "none" }],
+        { duration: SPRING_LIFT.ms, easing: SPRING_LIFT.easing });
+      backdrop.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: "ease-out" });
+    }
     if (tg && tg.BackButton) tg.BackButton.show();
   }
-
-  function showAll() {
-    setActive(-1);
-    $("stops-view").hidden = false; $("stop-view").hidden = true; $("back").hidden = true;
+  async function closePopup() {
+    if (!popupOpen) return;
+    popupOpen = false;
+    haptic();
     if (tg && tg.BackButton) tg.BackButton.hide();
+    if (!reduceMotion && panel.animate) {
+      const from = panel.style.transform || "none";
+      backdrop.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, easing: "ease-in", fill: "forwards" });
+      await panel.animate([{ transform: from }, { transform: "translateY(100%)" }],
+        { duration: 260, easing: "cubic-bezier(.4,0,1,1)", fill: "forwards" }).finished;
+    }
+    popup.hidden = true;
+    panel.getAnimations().forEach((a) => a.cancel());
+    backdrop.getAnimations().forEach((a) => a.cancel());
+    panel.style.transform = "";
   }
-  $("back").onclick = showAll;
-  if (tg && tg.BackButton) tg.BackButton.onClick(showAll);
+  $("popup-close").addEventListener("click", closePopup);
+  backdrop.addEventListener("click", closePopup);
+  if (tg && tg.BackButton) tg.BackButton.onClick(closePopup);
+  // swipe down on the top of the sheet
+  const grip = $("popup-drag");
+  let sw = null;
+  grip.addEventListener("pointerdown", (e) => {
+    if (e.target.id === "popup-close") return;
+    grip.setPointerCapture(e.pointerId);
+    sw = { y0: e.clientY, t0: performance.now(), dy: 0 };
+  });
+  grip.addEventListener("pointermove", (e) => {
+    if (!sw) return;
+    sw.dy = Math.max(0, e.clientY - sw.y0);
+    panel.style.transform = `translateY(${sw.dy}px)`;
+  });
+  const swipeEnd = () => {
+    if (!sw) return;
+    const { dy, t0 } = sw;
+    sw = null;
+    const fast = dy / Math.max(1, performance.now() - t0) > .5;
+    if (dy > 110 || (fast && dy > 30)) { closePopup(); return; }
+    const from = panel.style.transform;
+    panel.style.transform = "";
+    if (from && panel.animate) panel.animate([{ transform: from }, { transform: "none" }],
+      { duration: SPRING_MOVE.ms, easing: SPRING_MOVE.easing });
+  };
+  grip.addEventListener("pointerup", swipeEnd);
+  grip.addEventListener("pointercancel", swipeEnd);
 
   // route line: roads from OSRM, straight lines if that fails
   const legs = await roadLegs(located.map((p) => p.ll)).catch(() => null)
@@ -623,9 +716,7 @@ async function startMap(data) {
       requestAnimationFrame(frame);
     });
   }
-  $("replay").onclick = () => { haptic(); play(); };
-  if (located.length < 2) $("replay").hidden = true;
-  play();
+  play();                                               // once, when the map opens
 }
 
 async function roadLegs(points) {
