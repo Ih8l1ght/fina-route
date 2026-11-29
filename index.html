@@ -67,9 +67,12 @@
   /* map */
   #map-view { display: flex; flex-direction: column; height: 100vh; height: var(--tg-viewport-stable-height, 100vh); }
   #map { flex: 0 0 46%; background: var(--section); }
-  /* minimalist map: OSM tiles turned into a quiet grey (dark grey in dark mode), so only the route has colour */
-  .map-light .leaflet-tile-pane { filter: grayscale(1) brightness(1.06) contrast(.86); opacity: .9; }
-  .map-dark .leaflet-tile-pane { filter: grayscale(1) invert(1) brightness(.78) contrast(.92); opacity: .9; }
+  /* map styles from the free OSM tiles (follow the phone / Telegram theme):
+     light = "Retro" (warm beige, like Google's Retro), dark = "Night" (deep blue, like Google's Night) */
+  .map-light .leaflet-tile-pane { filter: grayscale(.2) sepia(.55) saturate(1.1) hue-rotate(-8deg) brightness(.98) contrast(.9); }
+  .map-dark .leaflet-tile-pane { filter: invert(.88) grayscale(.5) sepia(.5) hue-rotate(185deg) saturate(2.2) brightness(1.1) contrast(.95); }
+  .map-light.leaflet-container { background: #efe3c8; }
+  .map-dark.leaflet-container { background: #2a3342; }
   .leaflet-container { background: var(--section); font: inherit; }
   .leaflet-control-attribution { background: transparent !important; font-size: 9.5px; opacity: .6; }
   .leaflet-control-attribution a { color: var(--hint) !important; }
@@ -427,9 +430,19 @@ async function startMap(data) {
 
   // map
   const map = L.map("map", { zoomControl: false, attributionControl: true });
-  const dark = tg && tg.colorScheme ? tg.colorScheme === "dark"
-    : window.matchMedia("(prefers-color-scheme: dark)").matches;
-  $("map").classList.add(dark ? "map-dark" : "map-light");
+  const isDark = () => (tg && tg.colorScheme ? tg.colorScheme === "dark"
+    : window.matchMedia("(prefers-color-scheme: dark)").matches);
+  let dark = isDark();
+  const applyTheme = () => {
+    dark = isDark();
+    $("map").classList.toggle("map-dark", dark);
+    $("map").classList.toggle("map-light", !dark);
+    if (casing) casing.setStyle({ color: dark ? "#1b2230" : "#fbf4e2" });
+  };
+  let casing = null;
+  applyTheme();
+  if (tg && tg.onEvent) tg.onEvent("themeChanged", applyTheme);          // switch live
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
   map.attributionControl.setPrefix(false);
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
@@ -509,7 +522,7 @@ async function startMap(data) {
   const legs = await roadLegs(located.map((p) => p.ll)).catch(() => null)
     || located.slice(1).map((p, k) => [located[k].ll, p.ll]);
   const accent = getComputedStyle(document.body).getPropertyValue("--accent").trim() || "#2481cc";
-  L.polyline(legs.flat(), { color: dark ? "#1c1c1e" : "#ffffff", weight: 9, opacity: .95,
+  casing = L.polyline(legs.flat(), { color: dark ? "#1b2230" : "#fbf4e2", weight: 9, opacity: .95,
     lineCap: "round", lineJoin: "round", interactive: false }).addTo(map);              // casing
   const line = L.polyline(legs.flat(), { color: accent, weight: 5, opacity: .95,
     lineCap: "round", lineJoin: "round", interactive: false }).addTo(map);
