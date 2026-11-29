@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="ka">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>მარშრუტი</title>
+<!--
+  Driver's route Mini App (Telegram). One page, two modes, all data in the link:
+    ?m=pick&d=<places>   choose the stops in order -> Telegram.WebApp.sendData({"v":1,"stops":[ids]})
+    ?m=map&r=<result>    animated route on a map; tap a stop for what to unload / load there
+  <places>, <result>: JSON, zlib-compressed, base64url (bot.py / fina_transfers.py: pack()).
+  Source of truth: telegram-sql-bot/webapp/route.html; published by scripts/publish_webapp.sh.
+-->
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="leaflet/leaflet.css">
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #ffffff);
+    --text: var(--tg-theme-text-color, #000000);
+    --hint: var(--tg-theme-hint-color, #8e8e93);
+    --accent: var(--tg-theme-button-color, #2481cc);
+    --accent-text: var(--tg-theme-button-text-color, #ffffff);
+    --section: var(--tg-theme-secondary-bg-color, #f1f1f4);
+    --header: var(--tg-theme-section-header-text-color, var(--accent));
+    --separator: var(--tg-theme-section-separator-color, rgba(128,128,128,.25));
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--section); color: var(--text);
+    font: 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  [hidden] { display: none !important; }
+  .title { padding: 16px 16px 6px; font-size: 14px; font-weight: 600; color: var(--header); }
+  .card { background: var(--bg); margin: 0 10px; border-radius: 12px; overflow: hidden; }
+  .hint { padding: 14px 16px; color: var(--hint); font-size: 14px; }
+
+  /* picker: the route (top) */
+  #route { list-style: none; margin: 0; padding: 0; }
+  #route li { display: flex; align-items: center; gap: 12px; padding: 11px 6px 11px 14px;
+    border-bottom: 1px solid var(--separator); background: var(--bg); user-select: none; cursor: pointer; }
+  #route li:last-child { border-bottom: 0; }
+  #route li.dragging { background: var(--section); box-shadow: 0 2px 10px rgba(0,0,0,.18); position: relative; z-index: 2; }
+  .num { flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--accent);
+    color: var(--accent-text); font-weight: 600; font-size: 13px; display: grid; place-items: center; }
+  .name { flex: 1; min-width: 0; }
+  .handle { flex: none; padding: 4px 12px; font-size: 20px; color: var(--hint); touch-action: none; cursor: grab; }
+
+  /* picker: the places (bottom) */
+  #places { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 10px; }
+  .chip { border: 0; border-radius: 10px; background: var(--bg); color: var(--text); padding: 10px 6px;
+    font: inherit; font-size: 13.5px; line-height: 1.25; min-height: 52px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; text-align: center; word-break: break-word; }
+  .chip.w { box-shadow: inset 0 0 0 1.5px var(--accent); }
+  .chip:active { transform: scale(.96); }
+  .group { grid-column: 1 / -1; color: var(--hint); font-size: 12.5px; padding: 6px 2px 0; }
+  .fallback-btn { display: block; margin: 16px 10px 24px; width: calc(100% - 20px); padding: 14px; border: 0;
+    border-radius: 12px; background: var(--accent); color: var(--accent-text); font: inherit; font-weight: 600; }
+  .fallback-btn:disabled { opacity: .45; }
+
+  /* map */
+  #map-view { display: flex; flex-direction: column; height: 100vh; height: var(--tg-viewport-stable-height, 100vh); }
+  #map { flex: 0 0 46%; background: var(--section); }
+  #sheet { flex: 1; overflow-y: auto; background: var(--section); padding-bottom: 20px; }
+  .summary { padding: 12px 16px 4px; font-size: 14px; color: var(--hint); }
+  .summary b { color: var(--text); }
+  .row { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-bottom: 1px solid var(--separator);
+    cursor: pointer; }
+  .row:last-child { border-bottom: 0; }
+  .row .counts { color: var(--hint); font-size: 13px; white-space: nowrap; }
+  .row.active { background: var(--section); }
+  .nocoord { color: var(--hint); font-size: 12px; }
+  .item { padding: 9px 16px; border-bottom: 1px solid var(--separator); }
+  .item:last-child { border-bottom: 0; }
+  .item .qty { font-weight: 600; white-space: nowrap; }
+  .item .where { color: var(--hint); font-size: 13px; }
+  .tools { display: flex; gap: 8px; padding: 10px 10px 0; }
+  .tool { flex: 1; border: 0; border-radius: 10px; padding: 10px; background: var(--bg); color: var(--accent);
+    font: inherit; font-weight: 600; cursor: pointer; }
+  .pin { width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--accent-text);
+    border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); display: grid; place-items: center;
+    font: 600 13px/1 sans-serif; }
+  .pin.on { transform: scale(1.3); transition: transform .2s; }
+  .truck { font-size: 26px; line-height: 1; filter: drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
+  .leaflet-div-icon { background: none; border: 0; }
+  #error { padding: 30px 20px; text-align: center; color: var(--hint); }
+</style>
+</head>
+<body>
+
+<div id="pick" hidden>
+  <div class="title">მარშრუტი</div>
+  <div class="card">
+    <ol id="route"></ol>
+    <div id="route-hint" class="hint">შეეხე ადგილს ქვემოთ — დაემატება მარშრუტში. რიგის შესაცვლელად გადაათრიე ≡, ამოსაღებად — შეეხე.</div>
+  </div>
+  <div class="title">ადგილები</div>
+  <div id="places"></div>
+  <button id="done-fallback" class="fallback-btn" hidden disabled>✅ მზადაა</button>
+</div>
+
+<div id="map-view" hidden>
+  <div id="map"></div>
+  <div id="sheet">
+    <div id="summary" class="summary"></div>
+    <div class="tools">
+      <button id="replay" class="tool">▶️ თავიდან</button>
+      <button id="back" class="tool" hidden>← ყველა გაჩერება</button>
+    </div>
+    <div id="stops-view">
+      <div class="title">გაჩერებები</div>
+      <div id="stops" class="card"></div>
+    </div>
+    <div id="stop-view" hidden>
+      <div id="stop-title" class="title"></div>
+      <div id="stop-body"></div>
+    </div>
+  </div>
+</div>
+
+<div id="error" hidden></div>
+
+<script src="leaflet/leaflet.js"></script>
+<script>
+"use strict";
+const tg = window.Telegram && window.Telegram.WebApp;
+const inTelegram = !!(tg && tg.initData);
+const $ = (id) => document.getElementById(id);
+const haptic = () => { try { tg.HapticFeedback.selectionChanged(); } catch (e) {} };
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;     // never innerHTML: names come from the link
+  return e;
+}
+
+async function unpack(text) {
+  const b64 = text.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - text.length % 4) % 4);
+  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
+  return JSON.parse(await new Response(stream).text());
+}
+
+function fail(message) {
+  $("pick").hidden = true; $("map-view").hidden = true;
+  $("error").hidden = false; $("error").textContent = message;
+}
+
+// ------------------------------- picker -------------------------------
+function startPicker(places) {
+  $("pick").hidden = false;
+  const byId = new Map(places.map((p) => [p[0], p]));
+  let route = [];
+
+  const mainButton = tg && tg.MainButton;
+  const fallback = $("done-fallback");
+  if (inTelegram && mainButton) {
+    mainButton.setText("✅ მზადაა");
+    mainButton.onClick(done);
+  } else {
+    fallback.hidden = false;
+    fallback.onclick = done;
+  }
+
+  function done() {
+    if (route.length < 2) return;
+    const data = JSON.stringify({ v: 1, stops: route });
+    if (inTelegram) tg.sendData(data);           // Telegram closes the app and sends this to the bot
+    else alert("ეს გვერდი Telegram-იდან უნდა გაიხსნას.\n" + data);
+  }
+
+  function render() {
+    const list = $("route");
+    list.textContent = "";
+    route.forEach((id, i) => {
+      const li = el("li");
+      li.dataset.id = id;
+      li.append(el("span", "num", i + 1), el("span", "name", byId.get(id)[1]), el("span", "handle", "≡"));
+      li.addEventListener("click", (e) => {
+        if (e.target.classList.contains("handle")) return;
+        route = route.filter((x) => x !== id); haptic(); render();
+      });
+      list.append(li);
+    });
+    $("route-hint").hidden = route.length > 0;
+
+    const grid = $("places");
+    grid.textContent = "";
+    let lastKind = null;
+    const groupName = { w: "საწყობები", s: "მაღაზიები", o: "სხვა" };
+    for (const [id, label, kind] of places) {
+      if (route.includes(id)) continue;
+      if (kind !== lastKind) { grid.append(el("div", "group", groupName[kind] || "")); lastKind = kind; }
+      const chip = el("button", "chip " + kind, label);
+      chip.addEventListener("click", () => { route.push(id); haptic(); render(); });
+      grid.append(chip);
+    }
+
+    const ready = route.length >= 2;
+    if (inTelegram && mainButton) {
+      mainButton.show();
+      if (ready) mainButton.enable(); else mainButton.disable();
+      mainButton.setParams({ color: ready ? tg.themeParams.button_color || "#2481cc" : tg.themeParams.hint_color || "#999999" });
+    } else {
+      fallback.disabled = !ready;
+    }
+  }
+
+  // drag to reorder: the pointer is captured by the list, the row itself moves in the DOM
+  const list = $("route");
+  let dragging = null;
+  list.addEventListener("pointerdown", (e) => {
+    if (!e.target.classList.contains("handle")) return;
+    e.preventDefault();
+    dragging = e.target.closest("li");
+    dragging.classList.add("dragging");
+    list.setPointerCapture(e.pointerId);
+    haptic();
+  });
+  list.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    for (const li of list.children) {
+      if (li === dragging) continue;
+      const r = li.getBoundingClientRect();
+      if (e.clientY >= r.top && e.clientY <= r.bottom) {
+        const before = e.clientY < r.top + r.height / 2;
+        const ref = before ? li : li.nextSibling;
+        if (ref !== dragging && ref !== dragging.nextSibling) { list.insertBefore(dragging, ref); haptic(); }
+        break;
+      }
+    }
+  });
+  const drop = () => {
+    if (!dragging) return;
+    dragging = null;
+    route = [...list.children].map((li) => Number(li.dataset.id));
+    render();
+  };
+  list.addEventListener("pointerup", drop);
+  list.addEventListener("pointercancel", drop);
+
+  render();
+}
+
+// --------------------------------- map ---------------------------------
+async function startMap(data) {
+  $("map-view").hidden = false;
+  const stops = data.s;                       // [name, lat, lon]
+  const moves = data.m;                       // [from, to, product, qty]
+  const fmt = (n) => Number(n || 0).toLocaleString("en-US").replace(/,/g, " ");
+
+  let summary = `<b>${stops.length}</b> გაჩერება · <b>${fmt(data.n)}</b> პოზიცია · ~<b>${fmt(data.g)}</b> ₾`;
+  $("summary").innerHTML = summary;           // only numbers (fmt) here
+  const extra = el("div", null, `მონაცემები: ${data.asof} დღის ბოლოს`
+    + (moves.length < data.n ? ` · აქ ${moves.length} ყველაზე საჭირო, სრული სია Excel-ში` : ""));
+  $("summary").append(extra);
+
+  // stop list
+  const rows = [];
+  stops.forEach(([name, lat], i) => {
+    const down = moves.filter((m) => m[1] === i).length, up = moves.filter((m) => m[0] === i).length;
+    const row = el("div", "row");
+    const nameBox = el("div", "name", name);
+    if (lat == null) nameBox.append(el("div", "nocoord", "📍 კოორდინატი არ არის"));
+    row.append(el("span", "num", i + 1), nameBox, el("span", "counts", `⬇️ ${down} · ⬆️ ${up}`));
+    row.addEventListener("click", () => showStop(i));
+    $("stops").append(row);
+    rows.push(row);
+  });
+
+  // map
+  const map = L.map("map", { zoomControl: false, attributionControl: true });
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+  const pins = [];
+  const located = [];
+  stops.forEach(([name, lat, lon], i) => {
+    if (lat == null) return;
+    const icon = L.divIcon({ className: "", html: `<div class="pin">${i + 1}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] });
+    const marker = L.marker([lat, lon], { icon }).addTo(map).on("click", () => showStop(i));
+    pins[i] = marker;
+    located.push({ i, ll: [lat, lon] });
+  });
+  if (located.length) map.fitBounds(L.latLngBounds(located.map((p) => p.ll)).pad(0.25));
+  else map.setView([41.72, 44.79], 11);
+
+  function setActive(i) {
+    rows.forEach((r, k) => r.classList.toggle("active", k === i));
+    pins.forEach((m, k) => { if (m) m.getElement() && m.getElement().firstChild.classList.toggle("on", k === i); });
+  }
+
+  function showStop(i) {
+    haptic();
+    setActive(i);
+    const [name, lat, lon] = stops[i];
+    if (lat != null) map.panTo([lat, lon]);
+    $("stops-view").hidden = true; $("stop-view").hidden = false; $("back").hidden = false;
+    $("stop-title").textContent = `${i + 1}. ${name}`;
+    const body = $("stop-body");
+    body.textContent = "";
+    const section = (title, list, arrow, other) => {
+      body.append(el("div", "title", title));
+      const card = el("div", "card");
+      if (!list.length) card.append(el("div", "hint", "არაფერი"));
+      for (const m of list) {
+        const item = el("div", "item");
+        item.append(el("div", null, m[2]));
+        const line = el("div", "where");
+        line.append(el("span", "qty", m[3]), document.createTextNode(`  ${arrow} ${stops[m[other]][0]}`));
+        item.append(line);
+        card.append(item);
+      }
+      body.append(card);
+    };
+    section("⬇️ ჩამოტვირთე", moves.filter((m) => m[1] === i), "←", 0);
+    section("⬆️ აიღე", moves.filter((m) => m[0] === i), "→", 1);
+    $("sheet").scrollTop = 0;
+    if (tg && tg.BackButton) tg.BackButton.show();
+  }
+
+  function showAll() {
+    setActive(-1);
+    $("stops-view").hidden = false; $("stop-view").hidden = true; $("back").hidden = true;
+    if (tg && tg.BackButton) tg.BackButton.hide();
+  }
+  $("back").onclick = showAll;
+  if (tg && tg.BackButton) tg.BackButton.onClick(showAll);
+
+  // route line: roads from OSRM, straight lines if that fails
+  const legs = await roadLegs(located.map((p) => p.ll)).catch(() => null)
+    || located.slice(1).map((p, k) => [located[k].ll, p.ll]);
+  const line = L.polyline(legs.flat(), { color: getComputedStyle(document.body).getPropertyValue("--accent").trim() || "#2481cc",
+    weight: 5, opacity: .75 }).addTo(map);
+  if (located.length > 1) map.fitBounds(line.getBounds().pad(0.15));
+
+  // animation: the truck drives leg by leg and pauses at each stop
+  const truck = L.marker(located.length ? located[0].ll : [0, 0], {
+    icon: L.divIcon({ className: "", html: '<div class="truck">🚚</div>', iconSize: [30, 30], iconAnchor: [15, 30] }),
+    zIndexOffset: 1000, interactive: false });
+  let runId = 0;
+  async function play() {
+    if (located.length < 2) return;
+    const id = ++runId;
+    truck.addTo(map);
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    for (let k = 0; k < legs.length; k++) {
+      setActive(located[k].i);
+      await sleep(500);
+      if (id !== runId) return;
+      await driveLeg(legs[k], id);
+      if (id !== runId) return;
+    }
+    setActive(located[located.length - 1].i);
+    await sleep(900);
+    if (id === runId) setActive(-1);
+  }
+  function driveLeg(points, id) {
+    const dist = [0];
+    for (let k = 1; k < points.length; k++) dist.push(dist[k - 1] + map.distance(points[k - 1], points[k]));
+    const total = dist[dist.length - 1] || 1;
+    const ms = Math.min(4000, Math.max(1200, total / 4));      // ~4 m per ms, 1.2-4 s per leg
+    return new Promise((resolve) => {
+      const t0 = performance.now();
+      function frame(now) {
+        if (id !== runId) return resolve();
+        const d = Math.min(1, (now - t0) / ms) * total;
+        let k = 1;
+        while (k < dist.length - 1 && dist[k] < d) k++;
+        const f = (d - dist[k - 1]) / ((dist[k] - dist[k - 1]) || 1);
+        const a = points[k - 1], b = points[k] || a;
+        truck.setLatLng([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
+        if (d < total) requestAnimationFrame(frame); else resolve();
+      }
+      requestAnimationFrame(frame);
+    });
+  }
+  $("replay").onclick = () => { haptic(); play(); };
+  if (located.length < 2) $("replay").hidden = true;
+  play();
+}
+
+async function roadLegs(points) {
+  if (points.length < 2) return null;
+  const coords = points.map(([lat, lon]) => `${lon},${lat}`).join(";");
+  const ctl = new AbortController();
+  setTimeout(() => ctl.abort(), 7000);
+  const res = await fetch(`https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson`,
+    { signal: ctl.signal });
+  const j = await res.json();
+  if (j.code !== "Ok") return null;
+  const line = j.routes[0].geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+  // split the full line into legs at the points closest to each (snapped) waypoint, in order
+  const cuts = [0];
+  for (let w = 1; w < j.waypoints.length; w++) {
+    const [lon, lat] = j.waypoints[w].location;
+    let best = cuts[w - 1], bestD = Infinity;
+    for (let k = cuts[w - 1]; k < line.length; k++) {
+      const d = (line[k][0] - lat) ** 2 + (line[k][1] - lon) ** 2;
+      if (d < bestD) { bestD = d; best = k; }
+    }
+    cuts.push(w === j.waypoints.length - 1 ? line.length - 1 : best);
+  }
+  const legs = [];
+  for (let w = 1; w < cuts.length; w++) legs.push(line.slice(cuts[w - 1], cuts[w] + 1));
+  return legs.every((l) => l.length >= 2) ? legs : null;
+}
+
+// --------------------------------- start ---------------------------------
+(async () => {
+  if (tg) { tg.ready(); tg.expand(); }
+  const q = new URLSearchParams(location.search);
+  try {
+    if (q.get("m") === "pick" && q.get("d")) startPicker(await unpack(q.get("d")));
+    else if (q.get("m") === "map" && q.get("r")) await startMap(await unpack(q.get("r")));
+    else fail("ეს გვერდი ბოტის ღილაკიდან იხსნება („🚚 მარშრუტი“).");
+  } catch (e) {
+    fail("მონაცემები ვერ წავიკითხე. დააჭირე „🚚 მარშრუტი“ ხელახლა.");
+    console.error(e);
+  }
+})();
+</script>
+</body>
+</html>
