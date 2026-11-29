@@ -37,30 +37,32 @@
     position: relative; }
   .pill { display: flex; align-items: center; gap: 10px; padding: 6px 8px 6px 6px; border-radius: 999px;
     background: var(--bg); box-shadow: 0 1px 2px rgba(0,0,0,.08); user-select: none; -webkit-user-select: none;
-    touch-action: none; cursor: grab; position: relative; will-change: transform;
-    transition: box-shadow .2s, background-color .2s; }
-  .pill.shift { transition: transform .22s cubic-bezier(.2,.8,.2,1), box-shadow .2s; }
-  .pill.lifted { z-index: 5; cursor: grabbing; box-shadow: 0 10px 24px rgba(0,0,0,.22); }
+    -webkit-touch-callout: none; touch-action: none; cursor: grab; position: relative; will-change: transform;
+    transform-origin: 50% 50%; }
   .pill .num { flex: none; width: 30px; height: 30px; border-radius: 50%; background: var(--accent);
     color: var(--accent-text); font-weight: 700; font-size: 14px; display: grid; place-items: center; }
   .pill .name { flex: 1; min-width: 0; font-weight: 500; }
   .pill .grip { flex: none; color: var(--hint); font-size: 16px; letter-spacing: -2px; padding: 0 8px; opacity: .7; }
+  .pill.lifted { z-index: 5; cursor: grabbing; }
   .hint { padding: 12px 18px; color: var(--hint); font-size: 14px; }
+
+  /* press: darken and sink (both pills and boxes) */
+  .pressable { transition: transform .16s cubic-bezier(.2,.8,.2,1), filter .16s ease-out; }
+  .pressable.pressed { transform: scale(.94); filter: brightness(.86); }
 
   /* picker: the places (bottom) */
   #places { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 10px; }
   .chip { border: 0; border-radius: 12px; background: var(--bg); color: var(--text); padding: 10px 6px;
     font: inherit; font-size: 13.5px; line-height: 1.25; min-height: 52px; cursor: pointer;
     display: flex; align-items: center; justify-content: center; text-align: center; word-break: break-word;
-    box-shadow: 0 1px 2px rgba(0,0,0,.06); transition: transform .15s cubic-bezier(.2,.8,.2,1), box-shadow .15s;
-    will-change: transform; }
+    box-shadow: 0 1px 2px rgba(0,0,0,.06); will-change: transform; user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none; }
   .chip.w { box-shadow: inset 0 0 0 1.5px var(--accent); }
-  .chip:active { transform: scale(.93); }
   .group { grid-column: 1 / -1; color: var(--hint); font-size: 12.5px; padding: 6px 2px 0; }
   .fallback-btn { display: block; margin: 16px 10px 24px; width: calc(100% - 20px); padding: 14px; border: 0;
     border-radius: 12px; background: var(--accent); color: var(--accent-text); font: inherit; font-weight: 600; }
   .fallback-btn:disabled { opacity: .45; }
-  @media (prefers-reduced-motion: reduce) { .pill.shift, .chip { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .pressable { transition: none; } }
 
   /* map */
   #map-view { display: flex; flex-direction: column; height: 100vh; height: var(--tg-viewport-stable-height, 100vh); }
@@ -126,8 +128,10 @@
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;
-// Keyboard-button Mini Apps get no initData, so the platform tells whether Telegram opened the page
+// Keyboard-button Mini Apps get no initData; Telegram's script reports the platform it runs on.
+// sendData is always tried when the script is there - only a plain browser gets the notice.
 const inTelegram = !!(tg && tg.platform && tg.platform !== "unknown");
+const canSend = !!(tg && typeof tg.sendData === "function");
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const $ = (id) => document.getElementById(id);
 const haptic = () => { try { tg.HapticFeedback.selectionChanged(); } catch (e) {} };
@@ -153,38 +157,63 @@ function fail(message) {
 }
 
 // ------------------------------- picker -------------------------------
-// Every pill / chip carries data-key = place id: one place is either a chip (bottom) or a pill
-// (top). Before a change the positions are recorded, after it each element glides from where
-// it was (FLIP): a chip flies up into the route, a pill flies back down, the rest close the gap.
-const EASE = "cubic-bezier(.2,.8,.2,1)";
-const SPRING = "cubic-bezier(.34,1.45,.64,1)";       // a little overshoot: feels alive
+// Motion: real spring physics (like iOS), turned into a CSS linear() easing curve.
+// Every pill / chip carries data-key = place id - one place is either a chip (bottom) or a pill
+// (top). Before a change the positions are recorded; after it each element springs from where
+// it was (FLIP): a chip pops out and flies up into the route, a pill flies back down, the rest
+// spring into their new places.
+function spring(stiffness, damping) {
+  const supports = window.CSS && CSS.supports && CSS.supports("transition-timing-function", "linear(0, 1)");
+  let x = 0, v = 0, t = 0;
+  const dt = 1 / 600, pts = [0];
+  while (t < 3) {                                   // simulate until it rests
+    v += (stiffness * (1 - x) - damping * v) * dt;
+    x += v * dt; t += dt;
+    if (Math.round(t * 600) % 10 === 0) pts.push(x);
+    if (t > .1 && Math.abs(1 - x) < .0015 && Math.abs(v) < .02) break;
+  }
+  pts.push(1);
+  const ms = Math.round(t * 1000);
+  const step = Math.max(1, Math.floor(pts.length / 60));
+  const sampled = pts.filter((_, i) => i % step === 0 || i === pts.length - 1);
+  return supports
+    ? { easing: `linear(${sampled.map((p) => p.toFixed(4)).join(", ")})`, ms }
+    : { easing: "cubic-bezier(.2,.9,.25,1.12)", ms: Math.min(ms, 520) };
+}
+const SPRING_MOVE = spring(260, 26);     // neighbours making room, settling: smooth, tiny overshoot
+const SPRING_POP = spring(320, 19);      // a place popping into its new spot: lively
+const SPRING_LIFT = spring(420, 22);     // picking a pill up
 
 function positions(root) {
   const m = new Map();
   root.querySelectorAll("[data-key]").forEach((e) => m.set(e.dataset.key, e.getBoundingClientRect()));
   return m;
 }
-function glide(root, before, movedKey) {
+function glide(root, before, movedKey, settleKey) {
   if (reduceMotion || !Element.prototype.animate) return;
   root.querySelectorAll("[data-key]").forEach((e) => {
     const a = before.get(e.dataset.key), b = e.getBoundingClientRect();
-    if (!a) {                                                    // a group label or new element
-      e.animate([{ opacity: 0, transform: "scale(.8)" }, { opacity: 1, transform: "none" }],
-        { duration: 260, easing: EASE });
+    if (!a) return;
+    const key = e.dataset.key;
+    if (key === movedKey) {
+      // fly from the old element's centre, starting pressed (small, dark), and pop out
+      const dx = a.left + a.width / 2 - (b.left + b.width / 2), dy = a.top + a.height / 2 - (b.top + b.height / 2);
+      const s0 = Math.max(.35, Math.min(.94, a.width / b.width * .94));
+      e.animate([{ transform: `translate(${dx}px,${dy}px) scale(${s0})`, filter: "brightness(.86)" },
+                 { transform: "none", filter: "brightness(1)" }],
+        { duration: SPRING_POP.ms, easing: SPRING_POP.easing });
+      e.animate([{ boxShadow: "0 16px 32px rgba(0,0,0,.28)" }, { boxShadow: "0 1px 2px rgba(0,0,0,.08)" }],
+        { duration: SPRING_POP.ms, easing: "ease-out" });
       return;
     }
-    const dx = a.left - b.left, dy = a.top - b.top;
-    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
-    const flying = e.dataset.key === movedKey;
-    const sx = a.width / b.width, sy = a.height / b.height;     // chip <-> pill: morph the size too
-    e.animate(flying
-      ? [{ transform: `translate(${dx}px,${dy}px) scale(${sx},${sy})`, offset: 0 },
-         { transform: `translate(${dx * .35}px,${dy * .35 - 18}px) scale(1.06)`, offset: .45 },
-         { transform: "none", offset: 1 }]
-      : [{ transform: `translate(${dx}px,${dy}px)` }, { transform: "none" }],
-      { duration: flying ? 480 : 340, easing: flying ? EASE : SPRING });
-    if (flying) e.animate([{ boxShadow: "0 12px 26px rgba(0,0,0,.25)" }, { boxShadow: "0 1px 2px rgba(0,0,0,.08)" }],
-      { duration: 480, easing: EASE });
+    // centre to centre: the lifted pill is measured while still scaled up
+    const dx = a.left + a.width / 2 - (b.left + b.width / 2), dy = a.top + a.height / 2 - (b.top + b.height / 2);
+    const settling = key === settleKey;
+    if (!settling && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+    e.animate([{ transform: `translate(${dx}px,${dy}px)${settling ? " scale(1.06)" : ""}` }, { transform: "none" }],
+      { duration: SPRING_MOVE.ms, easing: SPRING_MOVE.easing });
+    if (settling) e.animate([{ boxShadow: "0 18px 36px rgba(0,0,0,.3)" }, { boxShadow: "0 1px 2px rgba(0,0,0,.08)" }],
+      { duration: SPRING_MOVE.ms, easing: "ease-out" });
   });
 }
 
@@ -207,15 +236,26 @@ function startPicker(places) {
   function done() {
     if (route.length < 2) return;
     const data = JSON.stringify({ v: 1, stops: route });
-    if (inTelegram) { impact("medium"); tg.sendData(data); }   // Telegram closes the app and sends this to the bot
-    else alert("ეს გვერდი Telegram-იდან უნდა გაიხსნას.\n" + data);
+    if (canSend) {
+      impact("medium");
+      try { tg.sendData(data); return; } catch (e) { console.error(e); }   // Telegram closes the app
+    }
+    alert("ეს გვერდი Telegram-იდან უნდა გაიხსნას (" + (tg ? tg.platform + " " + tg.version : "no Telegram") + ").");
   }
 
-  function change(fn, movedKey) {
+  function change(fn, movedKey, settleKey) {
     const before = positions(root);
     fn();
     render();
-    glide(root, before, movedKey == null ? null : String(movedKey));
+    glide(root, before, movedKey == null ? null : String(movedKey), settleKey == null ? null : String(settleKey));
+  }
+
+  // press feedback: darken and sink while the finger is down
+  function pressable(node) {
+    node.classList.add("pressable");
+    const off = () => node.classList.remove("pressed");
+    node.addEventListener("pointerdown", () => node.classList.add("pressed"));
+    ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => node.addEventListener(ev, off));
   }
 
   function render() {
@@ -238,6 +278,7 @@ function startPicker(places) {
       if (kind !== lastKind) { grid.append(el("div", "group", groupName[kind] || "")); lastKind = kind; }
       const chip = el("button", "chip " + kind, label);
       chip.dataset.key = id;
+      pressable(chip);
       chip.addEventListener("click", () => { impact("light"); change(() => route.push(id), id); });
       grid.append(chip);
     }
@@ -252,66 +293,91 @@ function startPicker(places) {
     }
   }
 
-  // Pills: drag anywhere on the pill to reorder (it lifts and follows the finger, the others
-  // glide aside); a tap without moving sends the place back down.
+  // Pills. Touch: darkens and sinks. Hold (~0.17 s) or start moving: it pops out (grows, deep
+  // shadow, vibration) and follows the finger; the others spring aside and renumber. Release:
+  // it settles into its slot. A quick tap sends the place back down.
   const list = $("route");
+  const HOLD_MS = 170;
   let drag = null;
+
+  function lift(d) {
+    if (d.lifted) return;
+    d.lifted = true;
+    clearTimeout(d.timer);
+    d.pill.classList.remove("pressed", "pressable");
+    d.pill.classList.add("lifted");
+    d.pills = [...list.children];
+    d.from = d.pills.indexOf(d.pill);
+    d.target = d.from;
+    d.step = d.pill.getBoundingClientRect().height + 8;          // pill height + gap
+    for (const p of d.pills) {
+      if (p === d.pill) continue;
+      p.style.transition = `transform ${SPRING_MOVE.ms}ms ${SPRING_MOVE.easing}`;
+    }
+    d.pill.style.transition = `transform ${SPRING_LIFT.ms}ms ${SPRING_LIFT.easing}, box-shadow .25s ease-out, filter .2s`;
+    d.pill.style.boxShadow = "0 18px 36px rgba(0,0,0,.3)";
+    d.pill.style.filter = "brightness(1.04)";
+    d.pill.style.transform = `translateY(${d.y}px) scale(1.06)`;
+    impact("medium");
+    // after the pop-out the pill follows the finger directly
+    setTimeout(() => { if (drag === d) d.pill.style.transition = "box-shadow .25s ease-out"; }, 140);
+  }
+
   list.addEventListener("pointerdown", (e) => {
     const pill = e.target.closest(".pill");
     if (!pill || drag) return;
     pill.setPointerCapture(e.pointerId);
-    drag = { pill, id: Number(pill.dataset.key), y0: e.clientY, x0: e.clientX, moved: false };
+    pill.classList.add("pressable");
+    requestAnimationFrame(() => pill.classList.add("pressed"));
+    const d = { pill, id: Number(pill.dataset.key), y0: e.clientY, x0: e.clientX, y: 0, lifted: false };
+    d.timer = setTimeout(() => { if (drag === d) lift(d); }, HOLD_MS);
+    drag = d;
   });
   list.addEventListener("pointermove", (e) => {
-    if (!drag) return;
-    const dy = e.clientY - drag.y0;
-    if (!drag.moved) {
-      if (Math.abs(dy) < 6 && Math.abs(e.clientX - drag.x0) < 6) return;
-      drag.moved = true;
-      drag.pills = [...list.children];
-      drag.from = drag.pills.indexOf(drag.pill);
-      drag.target = drag.from;
-      const r = drag.pill.getBoundingClientRect();
-      drag.step = r.height + 8;                                 // pill height + gap
-      drag.pills.forEach((p) => { if (p !== drag.pill) p.classList.add("shift"); });
-      drag.pill.classList.add("lifted");
-      impact("light");
+    const d = drag;
+    if (!d) return;
+    d.y = e.clientY - d.y0;
+    if (!d.lifted) {
+      if (Math.abs(d.y) < 6 && Math.abs(e.clientX - d.x0) < 6) return;
+      lift(d);
     }
-    const n = drag.pills.length;
-    const minDy = -drag.from * drag.step - 10, maxDy = (n - 1 - drag.from) * drag.step + 10;
-    const y = Math.max(minDy, Math.min(maxDy, dy));
-    drag.pill.style.transform = `translateY(${y}px) scale(1.04)`;
-    const target = Math.max(0, Math.min(n - 1, drag.from + Math.round(y / drag.step)));
-    if (target !== drag.target) {
-      drag.target = target;
+    const n = d.pills.length;
+    const y = Math.max(-d.from * d.step - 14, Math.min((n - 1 - d.from) * d.step + 14, d.y));
+    d.pill.style.transform = `translateY(${y}px) scale(1.06)`;
+    const target = Math.max(0, Math.min(n - 1, d.from + Math.round(y / d.step)));
+    if (target !== d.target) {
+      d.target = target;
       haptic();
-      drag.pills.forEach((p, i) => {
-        if (p === drag.pill) return;
+      d.pills.forEach((p, i) => {
+        if (p === d.pill) return;
         let shift = 0;
-        if (drag.from < target && i > drag.from && i <= target) shift = -drag.step;
-        if (target < drag.from && i >= target && i < drag.from) shift = drag.step;
+        if (d.from < target && i > d.from && i <= target) shift = -d.step;
+        if (target < d.from && i >= target && i < d.from) shift = d.step;
         p.style.transform = shift ? `translateY(${shift}px)` : "";
         p.querySelector(".num").textContent = i + 1 + Math.sign(shift);
       });
-      drag.pill.querySelector(".num").textContent = target + 1;   // numbers follow the new order live
+      d.pill.querySelector(".num").textContent = target + 1;     // numbers follow the new order live
     }
   });
   const drop = (e) => {
-    if (!drag) return;
     const d = drag;
+    if (!d) return;
     drag = null;
-    if (!d.moved) {                                             // a tap: back to the bottom
+    clearTimeout(d.timer);
+    if (!d.lifted) {                                             // a quick tap: back to the bottom
+      d.pill.classList.remove("pressed");
       if (e.type === "pointerup") { haptic(); change(() => { route = route.filter((x) => x !== d.id); }, d.id); }
       return;
     }
+    impact("light");
     change(() => {
       route.splice(d.from, 1);
       route.splice(d.target, 0, d.id);
-    });
-    impact("soft");
+    }, null, d.id);
   };
   list.addEventListener("pointerup", drop);
   list.addEventListener("pointercancel", drop);
+  list.addEventListener("contextmenu", (e) => e.preventDefault());   // no long-press menu
 
   render();
 }
