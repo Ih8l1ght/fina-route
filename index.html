@@ -67,12 +67,29 @@
   /* map */
   #map-view { display: flex; flex-direction: column; height: 100vh; height: var(--tg-viewport-stable-height, 100vh); }
   #map { flex: 0 0 46%; background: var(--section); }
+  /* minimalist map: OSM tiles turned into a quiet grey (dark grey in dark mode), so only the route has colour */
+  .map-light .leaflet-tile-pane { filter: grayscale(1) brightness(1.06) contrast(.86); opacity: .9; }
+  .map-dark .leaflet-tile-pane { filter: grayscale(1) invert(1) brightness(.78) contrast(.92); opacity: .9; }
+  .leaflet-container { background: var(--section); font: inherit; }
+  .leaflet-control-attribution { background: transparent !important; font-size: 9.5px; opacity: .6; }
+  .leaflet-control-attribution a { color: var(--hint) !important; }
+
+  /* stop details: foldable sections */
+  .sec-head { display: flex; align-items: center; gap: 8px; padding: 16px 16px 6px; cursor: pointer;
+    user-select: none; -webkit-user-select: none; color: var(--header); font-size: 14px; font-weight: 600; }
+  .sec-head .count { color: var(--hint); font-weight: 500; }
+  .sec-head .chev { margin-left: auto; color: var(--hint); font-size: 13px; transition: transform .28s cubic-bezier(.2,.8,.2,1); }
+  .sec-head.closed .chev { transform: rotate(-90deg); }
+  .sec-body { overflow: hidden; }
   #sheet { flex: 1; overflow-y: auto; background: var(--section); padding-bottom: 20px; }
   .summary { padding: 12px 16px 4px; font-size: 14px; color: var(--hint); }
   .summary b { color: var(--text); }
   .row { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-bottom: 1px solid var(--separator);
     cursor: pointer; }
   .row:last-child { border-bottom: 0; }
+  .row .num { flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--accent);
+    color: var(--accent-text); font-weight: 600; font-size: 13px; display: grid; place-items: center; }
+  .row .name { flex: 1; min-width: 0; }
   .row .counts { color: var(--hint); font-size: 13px; white-space: nowrap; }
   .row.active { background: var(--section); }
   .nocoord { color: var(--hint); font-size: 12px; }
@@ -410,6 +427,10 @@ async function startMap(data) {
 
   // map
   const map = L.map("map", { zoomControl: false, attributionControl: true });
+  const dark = tg && tg.colorScheme ? tg.colorScheme === "dark"
+    : window.matchMedia("(prefers-color-scheme: dark)").matches;
+  $("map").classList.add(dark ? "map-dark" : "map-light");
+  map.attributionControl.setPrefix(false);
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
   const pins = [];
@@ -429,6 +450,19 @@ async function startMap(data) {
     pins.forEach((m, k) => { if (m) m.getElement() && m.getElement().firstChild.classList.toggle("on", k === i); });
   }
 
+  const folded = { down: false, up: false };            // kept while switching between stops
+  function toggle(key, head, wrap) {
+    const closing = !folded[key];
+    folded[key] = closing;
+    head.classList.toggle("closed", closing);
+    const full = wrap.scrollHeight;
+    const from = closing ? full : 0, to = closing ? 0 : full;
+    wrap.style.height = closing ? "0px" : "";
+    if (reduceMotion || !wrap.animate) return;
+    wrap.animate([{ height: `${from}px`, opacity: closing ? 1 : .3 }, { height: `${to}px`, opacity: closing ? .3 : 1 }],
+      { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" });
+  }
+
   function showStop(i) {
     haptic();
     setActive(i);
@@ -438,8 +472,13 @@ async function startMap(data) {
     $("stop-title").textContent = `${i + 1}. ${name}`;
     const body = $("stop-body");
     body.textContent = "";
-    const section = (title, list, arrow, other) => {
-      body.append(el("div", "title", title));
+    const section = (key, title, list, arrow, other) => {
+      const head = el("div", "sec-head");
+      head.append(el("span", null, title), el("span", "count", `· ${list.length}`), el("span", "chev", "▾"));
+      const wrap = el("div", "sec-body");
+      if (folded[key]) { head.classList.add("closed"); wrap.style.height = "0px"; }
+      head.addEventListener("click", () => { haptic(); toggle(key, head, wrap); });
+      body.append(head, wrap);
       const card = el("div", "card");
       if (!list.length) card.append(el("div", "hint", "არაფერი"));
       for (const m of list) {
@@ -450,10 +489,10 @@ async function startMap(data) {
         item.append(line);
         card.append(item);
       }
-      body.append(card);
+      wrap.append(card);
     };
-    section("⬇️ ჩამოტვირთე", moves.filter((m) => m[1] === i), "←", 0);
-    section("⬆️ აიღე", moves.filter((m) => m[0] === i), "→", 1);
+    section("down", "⬇️ ჩამოტვირთე", moves.filter((m) => m[1] === i), "←", 0);
+    section("up", "⬆️ აიღე", moves.filter((m) => m[0] === i), "→", 1);
     $("sheet").scrollTop = 0;
     if (tg && tg.BackButton) tg.BackButton.show();
   }
@@ -469,8 +508,11 @@ async function startMap(data) {
   // route line: roads from OSRM, straight lines if that fails
   const legs = await roadLegs(located.map((p) => p.ll)).catch(() => null)
     || located.slice(1).map((p, k) => [located[k].ll, p.ll]);
-  const line = L.polyline(legs.flat(), { color: getComputedStyle(document.body).getPropertyValue("--accent").trim() || "#2481cc",
-    weight: 5, opacity: .75 }).addTo(map);
+  const accent = getComputedStyle(document.body).getPropertyValue("--accent").trim() || "#2481cc";
+  L.polyline(legs.flat(), { color: dark ? "#1c1c1e" : "#ffffff", weight: 9, opacity: .95,
+    lineCap: "round", lineJoin: "round", interactive: false }).addTo(map);              // casing
+  const line = L.polyline(legs.flat(), { color: accent, weight: 5, opacity: .95,
+    lineCap: "round", lineJoin: "round", interactive: false }).addTo(map);
   if (located.length > 1) map.fitBounds(line.getBounds().pad(0.15));
 
   // animation: the truck drives leg by leg and pauses at each stop
