@@ -253,15 +253,52 @@ function startPicker(places) {
     fallback.onclick = done;
   }
 
-  function done() {
-    if (route.length < 2) return;
+  async function done() {
+    if (route.length < 2 || busy) return;
     const data = JSON.stringify({ v: 1, stops: route });
+    const token = new URLSearchParams(location.search).get("t");
+    if (token && location.protocol === "https:") {
+      // served by the bot: get the route from it and open the map right here
+      busy = true;
+      impact("medium");
+      if (inTelegram && mainButton) mainButton.showProgress(false);
+      try {
+        const res = await fetch(new URL("api/route", location.href), {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ t: token, stops: route }) });
+        if (res.ok) {
+          const result = await res.json();
+          if (inTelegram && mainButton) { mainButton.hideProgress(); mainButton.hide(); }
+          const pick = $("pick");
+          if (pick.animate && !reduceMotion) {
+            await pick.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(.97)" }],
+              { duration: 180, easing: "ease-in" }).finished;
+          }
+          pick.hidden = true;
+          await startMap(result);
+          const view = $("map-view");
+          if (view.animate && !reduceMotion) view.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: "ease-out" });
+          return;
+        }
+        if (res.status === 403) {
+          if (inTelegram && mainButton) mainButton.hideProgress();
+          busy = false;
+          alert("ბმულს ვადა გაუვიდა — გაუგზავნე ბოტს /start და გახსენი თავიდან.");
+          return;
+        }
+      } catch (e) { console.error(e); }
+      if (inTelegram && mainButton) mainButton.hideProgress();
+      busy = false;
+      // the server did not answer: hand the route to Telegram as before (the bot answers in the chat)
+    }
     if (canSend) {
       impact("medium");
       try { tg.sendData(data); return; } catch (e) { console.error(e); }   // Telegram closes the app
     }
     alert("ეს გვერდი Telegram-იდან უნდა გაიხსნას (" + (tg ? tg.platform + " " + tg.version : "no Telegram") + ").");
   }
+
+  let busy = false;
 
   function change(fn, movedKey, settleKey) {
     const before = positions(root);
